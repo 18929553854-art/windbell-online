@@ -12,7 +12,7 @@ function command24(s,w,a,now){
  if(a.op==='quit'){s.win=1-w;return}
  if(s.phase==='charge'){
   if(s.w===w&&a.op==='power'&&Number.isInteger(k))s.power=Math.max(s.power,Math.min(8,k))
-  if(s.w!==w&&a.op==='shield'&&s.shields[w]&&s.block===null)s.block=!!k
+  if(s.w!==w&&a.op==='shield'&&now<s.until&&s.shields[w]>0&&s.block===null)s.block=!!k
   return
  }
  if(s.phase!=='fight')return
@@ -28,7 +28,9 @@ function advance24(s,now){
  if(s.win!==null)return
  if(s.phase==='intro'&&now>=s.until)s.phase='fight'
  if(s.phase==='charge'&&now>=s.until){
- if(s.block)s.shields[1-s.w]--
+ const defender=1-s.w
+ s.block=s.block===true&&s.shields[defender]>0
+ s.shields[defender]=Math.max(0,s.shields[defender]-(s.block?1:0))
  s.phase='burst';s.until=now+1550
  }else if(s.phase==='burst'&&now>=s.until){
  const m=actor24(s,1-s.w)
