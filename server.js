@@ -1,18 +1,46 @@
 const {WebSocketServer}=require('ws'),http=require('node:http'),fs=require('node:fs'),crypto=require('node:crypto')
 const {match24,advance24,command24}=require('./engine')
 const rooms=new Map(),server=http.createServer((q,r)=>{
- if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:34}))}
+ if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:35}))}
  if((q.url==='/'||q.url==='/index.html')&&fs.existsSync(__dirname+'/index.html')){r.setHeader('content-type','text/html;charset=utf-8');return fs.createReadStream(__dirname+'/index.html').pipe(r)}
  if(q.url==='/'&&fs.existsSync(__dirname+'/client.1')&&fs.existsSync(__dirname+'/client.2')){
  r.setHeader('content-type','text/html;charset=utf-8')
  fs.createReadStream(__dirname+'/client.1').on('end',()=>fs.createReadStream(__dirname+'/client.2').pipe(r)).pipe(r,{end:false});return
  }
- r.end('Windbell room service v34')
+ r.end('Windbell room service v35')
 })
 const ws=new WebSocketServer({server,maxPayload:32768})
 function send(p,t,v){if(p?.s?.readyState===1&&p.s.bufferedAmount<500000)p.s.send(JSON.stringify({t,v,now:Date.now()}))}
 function cast(r,t,v){for(let p of r.users)send(p,t,v)}
-function list(r){cast(r,'room',{code:r.code,arena:!!r.arena,mins:r.mins,start:r.start,seed:r.seed,users:r.users.map(p=>({id:p.id,name:p.name,on:!!p.s}))})}
+const receipts=new Map()
+function resetTrade(r,why=''){
+ r.rev=crypto.randomUUID();r.why=why
+ for(const q of r.users){q.ok=false;q.offer=null}
+}
+function tradeList(r){
+ cast(r,'trade',{code:r.code,rev:r.rev,why:r.why,users:r.users.map(q=>({id:q.id,name:q.name,on:!!q.s,ok:!!q.ok,offer:q.offer}))})
+}
+function trade(p,t,v){
+ const r=p.r
+ if(t==='offer35'&&v&&JSON.stringify(v).length<2000&&/^[a-f0-9]{32}$/.test(v.id)){
+   p.offer=v;r.rev=crypto.randomUUID();r.why=''
+   for(const q of r.users)q.ok=false
+ }else if(t==='cancel35')resetTrade(r,p.id)
+ else if(t==='yes35'&&v===r.rev&&r.users.length===2&&r.users.every(q=>q.offer&&q.s?.readyState===1)&&r.users[0].offer.id!==r.users[1].offer.id){
+   p.ok=true
+   if(r.users.every(q=>q.ok)){
+    for(const q of r.users){
+     const receipt={out:q.offer.id,incoming:r.users.find(x=>x!==q).offer,rev:r.rev}
+     const key=q.key+':'+r.rev
+     receipts.set(key,receipt);setTimeout(()=>receipts.delete(key),3600000).unref()
+     send(q,'done35',receipt)
+    }
+    resetTrade(r,'done')
+   }
+ }
+ tradeList(r)
+}
+function list(r){if(r.trade)return tradeList(r);cast(r,'room',{code:r.code,arena:!!r.arena,mins:r.mins,start:r.start,seed:r.seed,users:r.users.map(p=>({id:p.id,name:p.name,on:!!p.s}))})}
 function courts(r){
  cast(r,'courts',[...r.pairs].filter(d=>d.game).map(d=>({id:d.id,field:d.field,names:d.players.map(p=>p.name)})))
 }
@@ -29,7 +57,7 @@ function drop(p){
  if(p===r.users[0]){rooms.delete(r.code);cast(r,'closed','房主已解散房间');for(let q of r.users)q.s?.close();return}
  if(p.lock&&r.claims.get(p.lock)?.owner===p.id){r.claims.delete(p.lock);cast(r,'claim',[p.lock,'',0]);p.lock=null}
  if(p.pair)clearPair(p.pair,'对方已退出')
- r.users=r.users.filter(q=>q!==p);list(r)
+ r.users=r.users.filter(q=>q!==p);if(r.trade)resetTrade(r,"left");list(r)
 }
 function sync(r){cast(r,'claims',[...r.claims].map(([id,v])=>[id,v.owner,v.until]))}
 function valid(a){return Array.isArray(a)&&a.length&&a.length<=6&&a.every(x=>Number.isInteger(x.i)&&x.i>=0&&x.i<277&&Number.isInteger(x.cp)&&x.cp>0&&Array.isArray(x.moves)&&x.moves.length===3&&x.moves.every(m=>typeof m.name==='string'&&/^[\p{L}\p{N} ·・－-]{1,30}$/u.test(m.name)&&Number.isFinite(m.p)&&m.p>0&&m.p<500&&Number.isFinite(m.e)&&m.e>0&&m.e<=100&&Array.isArray(m.mult)&&m.mult.every(n=>n>0&&n<=4))&&x.max>0&&x.max<=500&&x.atk>0&&x.def>0)}
@@ -41,6 +69,7 @@ ws.on('connection',s=>{
  if(now-last>1000){count=0;last=now}
  if(++count>70)return s.close()
  if(!p){
+ if(t==='receipt35')return send({s},'receipt35',receipts.get(v)||null)
  let r=rooms.get(v.code)
  if(t==='resume'){
  p=r?.users.find(q=>q.key===v.key&&!q.s)
@@ -48,12 +77,13 @@ ws.on('connection',s=>{
  p.s=s
  }else{
  const arena=t==='arenaCreate'||t==='arenaJoin'
- if(!['create','join','arenaCreate','arenaJoin'].includes(t)||typeof v.name!=='string'||!/^[-_\p{L}\p{N}]{2,12}$/u.test(v.name))return err('请填写 2–12 位中文、字母、数字或下划线')
- if(t==='create'||t==='arenaCreate'){
+ if(!['tradeCreate','create','join','arenaCreate','arenaJoin'].includes(t)||typeof v.name!=='string'||!/^[-_\p{L}\p{N}]{2,12}$/u.test(v.name))return err('请填写 2–12 位中文、字母、数字或下划线')
+ if(t==='tradeCreate'||t==='create'||t==='arenaCreate'){
  let code;do{code=String(crypto.randomInt(100000,1000000))}while(rooms.has(code))
- r={code,arena,users:[],mins:arena?0:15,start:arena?now-1:0,seed:crypto.randomInt(1,999999999),claims:new Map(),pairs:new Set()};rooms.set(code,r)
+ r={code,trade:t==="tradeCreate",rev:crypto.randomUUID(),arena,users:[],mins:arena?0:15,start:arena?now-1:0,seed:crypto.randomInt(1,999999999),claims:new Map(),pairs:new Set()};rooms.set(code,r)
  }
  if(!r)return err('房间不存在或已关闭')
+ if(r.trade&&(arena||r.users.length>=2))return err(arena?'请从首页加入交换房':'交换房已满，最多两人')
  if(r.arena&&!arena)return send({s},'arenaRedirect',r.code)
  if(!r.arena&&arena)return err('这是探索房，请从首页加入')
  if(r.start&&!r.arena)return err('该探索房已开局')
@@ -64,6 +94,7 @@ ws.on('connection',s=>{
  }
  const r=p.r,host=p===r.users[0],d=p.pair,end=r.start+r.mins*60000
  if(t==='leave'){drop(p);s.close();return}
+ if(r.trade)return trade(p,t,v)
  if(!r.start){
  if(host&&t==='duration'&&Number.isSafeInteger(v)&&v>=3&&v<Number.MAX_SAFE_INTEGER/60000)r.mins=v
  if(host&&t==='start')r.start=now+3000
@@ -123,7 +154,7 @@ ws.on('connection',s=>{
  }}
  if(t==='act'&&d.game)command24(d.game,w,v,now)
  }catch{err('请求无效')}})
- s.on('close',()=>{if(!p||s!==p.s)return;p.watch=null;p.s=null;p.lost=Date.now();if(!p.pair)p.pad=null;list(p.r)})
+ s.on('close',()=>{if(!p||s!==p.s)return;p.watch=null;p.s=null;if(p.r.trade)resetTrade(p.r,"lost");p.lost=Date.now();if(!p.pair)p.pad=null;list(p.r)})
 })
 let n=0
 setInterval(()=>{
@@ -145,7 +176,7 @@ setInterval(()=>{
 },50)
 const port=Number(process.env.PORT)||8080
 server.listen(port,'0.0.0.0',()=>{
- console.log('Windbell V34  |  Keep this window open.  Local: http://localhost:'+port)
+ console.log('Windbell V35  |  Keep this window open.  Local: http://localhost:'+port)
  try{
  for(const a of Object.values(require('node:os').networkInterfaces()).flat())
  if(!a.internal&&a.family==='IPv4')console.log('Wi-Fi: http://'+a.address+':'+port)
