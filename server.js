@@ -1,13 +1,13 @@
 const {WebSocketServer}=require('ws'),http=require('node:http'),fs=require('node:fs'),crypto=require('node:crypto')
 const {match24,advance24,command24}=require('./engine')
 const rooms=new Map(),server=http.createServer((q,r)=>{
- if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:27}))}
+ if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:28}))}
  if((q.url==='/'||q.url==='/index.html')&&fs.existsSync(__dirname+'/index.html')){r.setHeader('content-type','text/html;charset=utf-8');return fs.createReadStream(__dirname+'/index.html').pipe(r)}
  if(q.url==='/'&&fs.existsSync(__dirname+'/client.1')&&fs.existsSync(__dirname+'/client.2')){
  r.setHeader('content-type','text/html;charset=utf-8')
  fs.createReadStream(__dirname+'/client.1').on('end',()=>fs.createReadStream(__dirname+'/client.2').pipe(r)).pipe(r,{end:false});return
  }
- r.end('Windbell room service v24')
+ r.end('Windbell room service v28')
 })
 const ws=new WebSocketServer({server,maxPayload:32768})
 function send(p,t,v){if(p?.s?.readyState===1&&p.s.bufferedAmount<500000)p.s.send(JSON.stringify({t,v,now:Date.now()}))}
@@ -64,7 +64,12 @@ ws.on('connection',s=>{
  if(host&&t==='start')r.start=now+3000
  list(r);return
  }
- if(t==='pos'&&[v.x,v.y,v.area,v.dir].every(Number.isFinite))p.pos={x:v.x,y:v.y,dir:v.dir,area:v.area}
+ if(t==='pos'&&[v.x,v.y,v.area,v.dir].every(Number.isFinite)){
+ const bounded=(a,max)=>Number.isInteger(a)&&a>=0&&a<=max?a:0
+ p.pos={x:v.x,y:v.y,dir:bounded(v.dir,3),area:v.area,sex:v.sex===1?1:0,
+   zone:bounded(v.zone??v.area,8),task:bounded(v.task,10),target:bounded(v.target,276),
+   court:p.watch?.field||d?.field||bounded(v.court,5),inside:v.area===-1?[Math.min(215,Math.max(25,+v.ix||120)),Math.min(1,Math.max(0,+v.iy||.75))]:undefined}
+ }
  if(t==='take'&&now<r.start)return send(p,'busy',v)
  if(t==='take'&&typeof v==='string'&&/^[0-7]:(wild|5|6|1|2|3):[0-9]+:[0-9]+$/.test(v)&&now<=end){
  let old=r.claims.get(v),type=v.split(':')[1],delay={1:120000,2:70000,3:60000}[type]
@@ -135,7 +140,7 @@ setInterval(()=>{
 },50)
 const port=Number(process.env.PORT)||8080
 server.listen(port,'0.0.0.0',()=>{
- console.log('Windbell V24  |  Keep this window open.  Local: http://localhost:'+port)
+ console.log('Windbell V28  |  Keep this window open.  Local: http://localhost:'+port)
  try{
  for(const a of Object.values(require('node:os').networkInterfaces()).flat())
  if(!a.internal&&a.family==='IPv4')console.log('Wi-Fi: http://'+a.address+':'+port)
