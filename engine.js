@@ -1,5 +1,5 @@
 function match24(teams,kind,now){
- return {teams,kind,active:[0,0],shields:[2,kind===6?3:2],swap:[0,0],fast:[now+1100,now+1100],hits:[0,0],started:now,phase:'intro',until:now+950,win:null}
+ return {teams,kind,active:[0,0],shields:kind===8&&teams.every(a=>a.length>=4)?[4,4]:[2,kind===6?3:2],swap:[0,0],fast:[now+1100,now+1100],hits:[0,0],started:now,phase:'intro',until:now+950,win:null}
 }
 function actor24(s,j){return s.teams[j][s.active[j]]}
 function damage24(s,w,k){
