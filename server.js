@@ -1,13 +1,13 @@
 const {WebSocketServer}=require('ws'),http=require('node:http'),fs=require('node:fs'),crypto=require('node:crypto')
 const {match24,advance24,command24}=require('./engine')
 const rooms=new Map(),server=http.createServer((q,r)=>{
- if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:35}))}
+ if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:36}))}
  if((q.url==='/'||q.url==='/index.html')&&fs.existsSync(__dirname+'/index.html')){r.setHeader('content-type','text/html;charset=utf-8');return fs.createReadStream(__dirname+'/index.html').pipe(r)}
  if(q.url==='/'&&fs.existsSync(__dirname+'/client.1')&&fs.existsSync(__dirname+'/client.2')){
  r.setHeader('content-type','text/html;charset=utf-8')
  fs.createReadStream(__dirname+'/client.1').on('end',()=>fs.createReadStream(__dirname+'/client.2').pipe(r)).pipe(r,{end:false});return
  }
- r.end('Windbell room service v35')
+ r.end('Windbell room service v36')
 })
 const ws=new WebSocketServer({server,maxPayload:32768})
 function send(p,t,v){if(p?.s?.readyState===1&&p.s.bufferedAmount<500000)p.s.send(JSON.stringify({t,v,now:Date.now()}))}
@@ -71,7 +71,14 @@ ws.on('connection',s=>{
  if(!p){
  if(t==='receipt35')return send({s},'receipt35',receipts.get(v)||null)
  let r=rooms.get(v.code)
- if(t==='resume'){
+ if(t==='rejoin36'){
+ const q=r?.users.find(u=>u.key===v.key&&u.id===v.id)
+ if(!q||r.trade||!r.start||r.seed!==v.seed)return err('该局已结束或重返凭据失效')
+ if(q.s?.readyState===1)return err('原设备仍在线，请先关闭旧页面，稍后重试')
+ p=q;p.s=s
+ if(p.pair)clearPair(p.pair,'对方重新进入了房间，请重新站位')
+ p.pad=null
+ }else if(t==='resume'){
  p=r?.users.find(q=>q.key===v.key&&!q.s)
  if(!p)return err('房间已关闭或重连过期')
  p.s=s
@@ -160,7 +167,10 @@ let n=0
 setInterval(()=>{
  n++;let now=Date.now()
  for(let r of rooms.values()){
- for(let q of [...r.users])if(!q.s&&now-q.lost>60000){
+ for(let q of [...r.users])if(!q.s&&q.lock&&now-q.lost>60000&&r.claims.get(q.lock)?.owner===q.id){
+ r.claims.delete(q.lock);cast(r,'claim',[q.lock,'',0]);q.lock=null
+ }
+ for(let q of [...r.users])if(!q.s&&now-q.lost>(r.start?1800000:60000)){
  drop(q)
  }
  if(!r.start)continue
@@ -176,7 +186,7 @@ setInterval(()=>{
 },50)
 const port=Number(process.env.PORT)||8080
 server.listen(port,'0.0.0.0',()=>{
- console.log('Windbell V35  |  Keep this window open.  Local: http://localhost:'+port)
+ console.log('Windbell V36  |  Keep this window open.  Local: http://localhost:'+port)
  try{
  for(const a of Object.values(require('node:os').networkInterfaces()).flat())
  if(!a.internal&&a.family==='IPv4')console.log('Wi-Fi: http://'+a.address+':'+port)
