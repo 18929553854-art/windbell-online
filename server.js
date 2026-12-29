@@ -1,13 +1,13 @@
 const {WebSocketServer}=require('ws'),http=require('node:http'),fs=require('node:fs'),crypto=require('node:crypto')
 const {match24,advance24,command24}=require('./engine')
 const rooms=new Map(),server=http.createServer((q,r)=>{
- if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:36}))}
+ if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:37}))}
  if((q.url==='/'||q.url==='/index.html')&&fs.existsSync(__dirname+'/index.html')){r.setHeader('content-type','text/html;charset=utf-8');return fs.createReadStream(__dirname+'/index.html').pipe(r)}
  if(q.url==='/'&&fs.existsSync(__dirname+'/client.1')&&fs.existsSync(__dirname+'/client.2')){
  r.setHeader('content-type','text/html;charset=utf-8')
  fs.createReadStream(__dirname+'/client.1').on('end',()=>fs.createReadStream(__dirname+'/client.2').pipe(r)).pipe(r,{end:false});return
  }
- r.end('Windbell room service v36')
+ r.end('Windbell room service v37')
 })
 const ws=new WebSocketServer({server,maxPayload:32768})
 function send(p,t,v){if(p?.s?.readyState===1&&p.s.bufferedAmount<500000)p.s.send(JSON.stringify({t,v,now:Date.now()}))}
@@ -40,7 +40,7 @@ function trade(p,t,v){
  }
  tradeList(r)
 }
-function list(r){if(r.trade)return tradeList(r);cast(r,'room',{code:r.code,arena:!!r.arena,mins:r.mins,start:r.start,seed:r.seed,users:r.users.map(p=>({id:p.id,name:p.name,on:!!p.s}))})}
+function list(r){if(r.trade)return tradeList(r);cast(r,'room',{code:r.code,arena:!!r.arena,mins:r.mins,start:r.start,seed:r.seed,users:r.users.map(p=>({id:p.id,name:p.name,role:p.role,on:!!p.s}))})}
 function courts(r){
  cast(r,'courts',[...r.pairs].filter(d=>d.game).map(d=>({id:d.id,field:d.field,names:d.players.map(p=>p.name)})))
 }
@@ -95,7 +95,7 @@ ws.on('connection',s=>{
  if(!r.arena&&arena)return err('这是探索房，请从首页加入')
  if(r.start&&!r.arena)return err('该探索房已开局')
  if(r.users.some(q=>q.name===v.name))return err('房间内已有同名玩家')
- p={id:crypto.randomUUID(),key:crypto.randomUUID(),s,r,name:v.name};r.users.push(p)
+ p={id:crypto.randomUUID(),key:crypto.randomUUID(),s,r,role:Number.isInteger(v.role)&&v.role>=0&&v.role<86?v.role:0,name:v.name};r.users.push(p)
  }
  send(p,'id',{id:p.id,key:p.key,code:r.code});list(r);sync(r);courts(r);return
  }
@@ -186,7 +186,7 @@ setInterval(()=>{
 },50)
 const port=Number(process.env.PORT)||8080
 server.listen(port,'0.0.0.0',()=>{
- console.log('Windbell V36  |  Keep this window open.  Local: http://localhost:'+port)
+ console.log('Windbell V37  |  Keep this window open.  Local: http://localhost:'+port)
  try{
  for(const a of Object.values(require('node:os').networkInterfaces()).flat())
  if(!a.internal&&a.family==='IPv4')console.log('Wi-Fi: http://'+a.address+':'+port)
