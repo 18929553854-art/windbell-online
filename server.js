@@ -1,7 +1,7 @@
 const {WebSocketServer}=require('ws'),http=require('node:http'),fs=require('node:fs'),crypto=require('node:crypto')
 const {match24,advance24,command24}=require('./engine')
 const rooms=new Map(),server=http.createServer((q,r)=>{
- if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:24}))}
+ if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:27}))}
  if((q.url==='/'||q.url==='/index.html')&&fs.existsSync(__dirname+'/index.html')){r.setHeader('content-type','text/html;charset=utf-8');return fs.createReadStream(__dirname+'/index.html').pipe(r)}
  if(q.url==='/'&&fs.existsSync(__dirname+'/client.1')&&fs.existsSync(__dirname+'/client.2')){
  r.setHeader('content-type','text/html;charset=utf-8')
@@ -13,8 +13,15 @@ const ws=new WebSocketServer({server,maxPayload:32768})
 function send(p,t,v){if(p?.s?.readyState===1&&p.s.bufferedAmount<500000)p.s.send(JSON.stringify({t,v,now:Date.now()}))}
 function cast(r,t,v){for(let p of r.users)send(p,t,v)}
 function list(r){cast(r,'room',{code:r.code,mins:r.mins,start:r.start,seed:r.seed,users:r.users.map(p=>({id:p.id,name:p.name,on:!!p.s}))})}
+function courts(r){
+ cast(r,'courts',[...r.pairs].filter(d=>d.game).map(d=>({id:d.id,field:d.field,names:d.players.map(p=>p.name)})))
+}
+function finishWatch(d){
+ for(const q of d.r.users)if(q.watch===d){send(q,'watchEnd',{id:d.id,win:d.game.win});q.watch=null}
+ courts(d.r)
+}
 function clearPair(d,msg){
- d.r.pairs.delete(d)
+ d.r.pairs.delete(d);if(d.game)finishWatch(d)
  for(let p of d.players){p.pair=null;p.pad=null;send(p,'out',msg)}
 }
 function drop(p){
@@ -48,7 +55,7 @@ ws.on('connection',s=>{
  if(r.users.some(q=>q.name===v.name))return err('房间内已有同名玩家')
  p={id:crypto.randomUUID(),key:crypto.randomUUID(),s,r,name:v.name};r.users.push(p)
  }
- send(p,'id',{id:p.id,key:p.key,code:r.code});list(r);sync(r);return
+ send(p,'id',{id:p.id,key:p.key,code:r.code});list(r);sync(r);courts(r);return
  }
  const r=p.r,host=p===r.users[0],d=p.pair,end=r.start+r.mins*60000
  if(t==='leave'){drop(p);s.close();return}
@@ -74,7 +81,15 @@ ws.on('connection',s=>{
  }
  if(now<end)return
  if(t==='take')return send(p,'busy',v)
+ if(t==='unwatch'){p.watch=null;return}
+ if(t==='watch'&&!d){
+ const game=[...r.pairs].find(a=>a.game&&a.id===v&&a.game.win===null)
+ if(!game)return send(p,'watchEnd',{id:v,win:null})
+ p.pad=null;p.watch=game;return
+ }
+ if(p.watch)return
  if(t==='pad'&&!d){
+ if(v&&[...r.pairs].some(a=>a.field===1+(v.n>>1)))return send(p,'out','场地正在使用')
  p.pad=null
  if(v===null)return
  if(!Number.isInteger(v.n)||v.n<0||v.n>9||!Array.isArray(v.team)||!v.team.length||v.team.length>6||!v.team.every(x=>Number.isInteger(x.i)&&x.i>=0&&x.i<277))return
@@ -82,7 +97,7 @@ ws.on('connection',s=>{
  p.pad=v.n;p.team=v.team.map(x=>({i:x.i}))
  let other=r.users.find(q=>q.s&&!q.pair&&q.pad===(v.n^1))
  if(!other)return
- let pair={r,players:[other,p],until:now+15000,field:1+(v.n>>1)}
+ let pair={r,players:v.n%2?[other,p]:[p,other],until:now+15000,field:1+(v.n>>1)}
  r.pairs.add(pair)
  for(let q of pair.players){q.pair=pair;q.ready=false;q.squad=null;let op=q===p?other:p;send(q,'ask',{other:op.name,team:op.team,until:pair.until,field:pair.field})}
  }
@@ -94,11 +109,11 @@ ws.on('connection',s=>{
  if(d.players.every(q=>q.ready)){
  let teams=d.players.map(q=>q.squad)
  if(!teams.every((a,j)=>a.every(x=>x.moves.every(m=>m.mult.length===teams[1-j].length))))return clearPair(d,'阵容已更改')
- d.game=match24(teams,8,now);d.players.forEach((q,j)=>send(q,'duel',{w:j,field:d.field}))
+ d.game=match24(teams,8,now);d.id=crypto.randomUUID();courts(r);d.players.forEach((q,j)=>send(q,'duel',{w:j,field:d.field}))
  }}
  if(t==='act'&&d.game)command24(d.game,w,v,now)
  }catch{err('请求无效')}})
- s.on('close',()=>{if(!p||s!==p.s)return;p.s=null;p.lost=Date.now();if(!p.pair)p.pad=null;list(p.r)})
+ s.on('close',()=>{if(!p||s!==p.s)return;p.watch=null;p.s=null;p.lost=Date.now();if(!p.pair)p.pad=null;list(p.r)})
 })
 let n=0
 setInterval(()=>{
@@ -113,7 +128,8 @@ setInterval(()=>{
  if(!d.game){if(now>=d.until)clearPair(d,'确认超时');continue}
  advance24(d.game,now)
  if(n%2===0||d.game.win!==null)d.players.forEach(q=>send(q,'battle',d.game))
- if(d.game.win!==null){r.pairs.delete(d);for(let q of d.players){q.pair=null;q.pad=null}}
+ if(n%2===0&&d.game.win===null)for(const q of r.users)if(q.watch===d)send(q,'watchFrame',{id:d.id,state:d.game})
+ if(d.game.win!==null){r.pairs.delete(d);finishWatch(d);for(let q of d.players){q.pair=null;q.pad=null}}
  }
  }
 },50)
