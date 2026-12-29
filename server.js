@@ -1,18 +1,18 @@
 const {WebSocketServer}=require('ws'),http=require('node:http'),fs=require('node:fs'),crypto=require('node:crypto')
 const {match24,advance24,command24}=require('./engine')
 const rooms=new Map(),server=http.createServer((q,r)=>{
- if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:29}))}
+ if(q.url==='/health'){r.writeHead(200,{'Content-Type':'application/json'});return r.end(JSON.stringify({ok:true,version:34}))}
  if((q.url==='/'||q.url==='/index.html')&&fs.existsSync(__dirname+'/index.html')){r.setHeader('content-type','text/html;charset=utf-8');return fs.createReadStream(__dirname+'/index.html').pipe(r)}
  if(q.url==='/'&&fs.existsSync(__dirname+'/client.1')&&fs.existsSync(__dirname+'/client.2')){
  r.setHeader('content-type','text/html;charset=utf-8')
  fs.createReadStream(__dirname+'/client.1').on('end',()=>fs.createReadStream(__dirname+'/client.2').pipe(r)).pipe(r,{end:false});return
  }
- r.end('Windbell room service v29')
+ r.end('Windbell room service v34')
 })
 const ws=new WebSocketServer({server,maxPayload:32768})
 function send(p,t,v){if(p?.s?.readyState===1&&p.s.bufferedAmount<500000)p.s.send(JSON.stringify({t,v,now:Date.now()}))}
 function cast(r,t,v){for(let p of r.users)send(p,t,v)}
-function list(r){cast(r,'room',{code:r.code,mins:r.mins,start:r.start,seed:r.seed,users:r.users.map(p=>({id:p.id,name:p.name,on:!!p.s}))})}
+function list(r){cast(r,'room',{code:r.code,arena:!!r.arena,mins:r.mins,start:r.start,seed:r.seed,users:r.users.map(p=>({id:p.id,name:p.name,on:!!p.s}))})}
 function courts(r){
  cast(r,'courts',[...r.pairs].filter(d=>d.game).map(d=>({id:d.id,field:d.field,names:d.players.map(p=>p.name)})))
 }
@@ -27,6 +27,7 @@ function clearPair(d,msg){
 function drop(p){
  let r=p.r;if(!rooms.has(r.code))return
  if(p===r.users[0]){rooms.delete(r.code);cast(r,'closed','房主已解散房间');for(let q of r.users)q.s?.close();return}
+ if(p.lock&&r.claims.get(p.lock)?.owner===p.id){r.claims.delete(p.lock);cast(r,'claim',[p.lock,'',0]);p.lock=null}
  if(p.pair)clearPair(p.pair,'对方已退出')
  r.users=r.users.filter(q=>q!==p);list(r)
 }
@@ -46,12 +47,16 @@ ws.on('connection',s=>{
  if(!p)return err('房间已关闭或重连过期')
  p.s=s
  }else{
- if(!['create','join'].includes(t)||typeof v.name!=='string'||!/^[-_\p{L}\p{N}]{2,12}$/u.test(v.name))return err('请填写 2–12 位中文、字母、数字或下划线')
- if(t==='create'){
+ const arena=t==='arenaCreate'||t==='arenaJoin'
+ if(!['create','join','arenaCreate','arenaJoin'].includes(t)||typeof v.name!=='string'||!/^[-_\p{L}\p{N}]{2,12}$/u.test(v.name))return err('请填写 2–12 位中文、字母、数字或下划线')
+ if(t==='create'||t==='arenaCreate'){
  let code;do{code=String(crypto.randomInt(100000,1000000))}while(rooms.has(code))
- r={code,users:[],mins:15,start:0,seed:crypto.randomInt(1,999999999),claims:new Map(),pairs:new Set()};rooms.set(code,r)
+ r={code,arena,users:[],mins:arena?0:15,start:arena?now-1:0,seed:crypto.randomInt(1,999999999),claims:new Map(),pairs:new Set()};rooms.set(code,r)
  }
- if(!r||r.start)return err('房间不存在或已开局')
+ if(!r)return err('房间不存在或已关闭')
+ if(r.arena&&!arena)return send({s},'arenaRedirect',r.code)
+ if(!r.arena&&arena)return err('这是探索房，请从首页加入')
+ if(r.start&&!r.arena)return err('该探索房已开局')
  if(r.users.some(q=>q.name===v.name))return err('房间内已有同名玩家')
  p={id:crypto.randomUUID(),key:crypto.randomUUID(),s,r,name:v.name};r.users.push(p)
  }
@@ -70,7 +75,7 @@ ws.on('connection',s=>{
    zone:bounded(v.zone??v.area,8),task:bounded(v.task,10),target:bounded(v.target,276),
    court:p.watch?.field||d?.field||bounded(v.court,5),inside:v.area===-1?[Math.min(215,Math.max(25,+v.ix||120)),Math.min(1,Math.max(0,+v.iy||.75))]:undefined}
  }
- if(t==='take'&&now<r.start)return send(p,'busy',v)
+ if(t==='take'&&(r.arena||now<r.start))return send(p,'busy',v)
  if(t==='take'&&typeof v==='string'&&/^[0-7]:(wild|5|6|1|2|3):[0-9]+:[0-9]+$/.test(v)&&now<=end){
  let old=r.claims.get(v),type=v.split(':')[1],delay={1:120000,2:70000,3:60000}[type]
  if(old&&old.until>now)return send(p,'busy',v)
@@ -125,7 +130,7 @@ setInterval(()=>{
  n++;let now=Date.now()
  for(let r of rooms.values()){
  for(let q of [...r.users])if(!q.s&&now-q.lost>60000){
- if(q.lock){r.claims.delete(q.lock);cast(r,'claim',[q.lock,'',0])}drop(q)
+ drop(q)
  }
  if(!r.start)continue
  if(n%3===0)cast(r,'map',r.users.filter(q=>q.s&&q.pos).map(q=>({...q.pos,id:q.id,name:q.name})))
@@ -140,7 +145,7 @@ setInterval(()=>{
 },50)
 const port=Number(process.env.PORT)||8080
 server.listen(port,'0.0.0.0',()=>{
- console.log('Windbell V29  |  Keep this window open.  Local: http://localhost:'+port)
+ console.log('Windbell V34  |  Keep this window open.  Local: http://localhost:'+port)
  try{
  for(const a of Object.values(require('node:os').networkInterfaces()).flat())
  if(!a.internal&&a.family==='IPv4')console.log('Wi-Fi: http://'+a.address+':'+port)
